@@ -18,6 +18,7 @@
 //  - Mass from the shapes' volumes x density, or the total mass shared by volume; inertia of the shape about its centre.
 //  - Filter: jointed pairs never collide (the solver's collideConnected off); other pairs that overlap at rest are excluded and listed.
 #include "dependencies/xAnimation/source/physical/xanimation_body_model.h"
+#include "dependencies/xAnimation/source/physical/xanimation_feet.h"
 #include "dependencies/xAnimation/source/retarget/xanimation_bonemap.h"
 #include "dependencies/xcollision/source/xcollision.h"
 #include "plugins/xskeleton.plugin/source/xskeleton_manifest_limits.h"
@@ -514,6 +515,30 @@ namespace xragdoll_gen
             Det.m_Capsule = std::format("radius {:.3f}, height {:.3f}, centre ({:.3f}, {:.3f}, {:.3f})", C.m_Radius, Det.m_Height, Mid.m_X, Mid.m_Y, Mid.m_Z);
         }
 
+        // the feet (R132, xanimation::ShapeFeet): shaped in the standing pose (the descriptor's foot bones' frames; the rest pose otherwise)
+        if (D.m_Feet.m_bShape)
+        {
+            if (!D.m_bDetailed) Warnings.push_back("Feet/Shape needs a Detailed ragdoll (a heel and a toe body per foot): the feet are left as fitted");
+            else
+            {
+                std::vector<rigid> Pose(S.m_World.begin(), S.m_World.end()); int nStanding = 0;
+                for (const auto& Sb : D.m_Feet.m_Standing)
+                {
+                    const auto it = std::find(S.m_Names.begin(), S.m_Names.end(), Sb.m_Bone);
+                    if (it == S.m_Names.end()) { Warnings.push_back(std::format("Feet/Standing: no bone named '{}' in the skeleton", Sb.m_Bone)); continue; }
+                    Pose[std::size_t(it - S.m_Names.begin())] = rigid{ Sb.m_P, Sb.m_Q.NormalizeSafeCopy() }; ++nStanding;
+                }
+                // (the joints in the loader's convention first - ToBodyGraph: OffA identity, the relaxed J seen in solver frame A - as the
+                // runtime and the bench see them, so the toe's flexion axis and its standing angle are theirs; ToResource writes the same)
+                for (auto& J : G.m_Joints) { auto& A = J.m_Adapter; A.m_Relaxed = (A.m_OffA.ConjugateCopy() * A.m_Relaxed * A.m_OffA).NormalizeSafeCopy(); A.m_OffA = xmath::fquat::fromIdentity(); }
+                xanimation::foot_profile P;
+                P.m_HeelHeight = D.m_Feet.m_HeelHeight; P.m_ToeHeight = D.m_Feet.m_ToeHeight; P.m_ToeWidth = D.m_Feet.m_ToeWidth; P.m_ToeShift = D.m_Feet.m_ToeShift;
+                P.m_bToeHinge = D.m_Feet.m_bToeHinge; P.m_ToeUp = D.m_Feet.m_ToeUp; P.m_ToeDown = D.m_Feet.m_ToeDown; P.m_SoleRadius = D.m_Feet.m_SoleRadius;
+                Det.m_Report.push_back(std::format("feet shaped in {} ({} foot bones given)", nStanding ? "the standing pose" : "the REST pose (Feet/Standing is empty)", nStanding));
+                for (auto& L : xanimation::ShapeFeet(G, Pose, P)) Det.m_Report.push_back(std::move(L));
+            }
+        }
+
         for (auto d : Disp) { Det.m_nBodies += d == bone_disposition::BODY; Det.m_nFollows += d == bone_disposition::FOLLOWS; Det.m_nAnimated += d == bone_disposition::ANIMATED; Det.m_nExcluded += d == bone_disposition::EXCLUDED; }
         Det.m_nFilterPairs = int(R.m_Filter.size());
         Det.m_Report.insert(Det.m_Report.end(), G.m_Report.begin(), G.m_Report.end());
@@ -530,16 +555,22 @@ namespace xragdoll_gen
         Out.m_nBones = std::uint32_t(G.m_Disposition.size());
         Out.m_pDisposition = new std::uint8_t[Out.m_nBones]; Out.m_pBoneBody = new std::int16_t[Out.m_nBones];
         for (std::uint32_t i = 0; i < Out.m_nBones; ++i) { Out.m_pDisposition[i] = std::uint8_t(G.m_Disposition[i]); Out.m_pBoneBody[i] = std::int16_t(G.m_BoneBody[i]); }
-        Out.m_nBodies = Out.m_nShapes = std::uint32_t(G.m_Bodies.size());
+        Out.m_nBodies = std::uint32_t(G.m_Bodies.size()); Out.m_nShapes = 0; for (const auto& B : G.m_Bodies) Out.m_nShapes += std::uint32_t(B.m_Shapes.size());
         Out.m_pBodies = new xragdoll::body[Out.m_nBodies]; Out.m_pShapes = new xragdoll::shape[Out.m_nShapes];
+        std::uint32_t iShape = 0;
         for (std::uint32_t i = 0; i < Out.m_nBodies; ++i)
         {
             const auto& B = G.m_Bodies[i]; auto& O = Out.m_pBodies[i];
-            O = {}; O.m_Bone = B.m_Bone; O.m_BoneToBody = details::ToFile(B.m_BoneToBody); O.m_iShape = i; O.m_nShapes = 1; O.m_Mass = B.m_Mass;
+            O = {}; O.m_Bone = B.m_Bone; O.m_BoneToBody = details::ToFile(B.m_BoneToBody); O.m_iShape = iShape; O.m_nShapes = std::uint32_t(B.m_Shapes.size()); O.m_Mass = B.m_Mass;
             O.m_Com[0] = B.m_Com.m_X; O.m_Com[1] = B.m_Com.m_Y; O.m_Com[2] = B.m_Com.m_Z;
             O.m_Inertia[0] = B.m_Inertia.m_X; O.m_Inertia[1] = B.m_Inertia.m_Y; O.m_Inertia[2] = B.m_Inertia.m_Z;
             O.m_InertiaFrame[0] = B.m_InertiaFrame.m_X; O.m_InertiaFrame[1] = B.m_InertiaFrame.m_Y; O.m_InertiaFrame[2] = B.m_InertiaFrame.m_Z; O.m_InertiaFrame[3] = B.m_InertiaFrame.m_W;
-            Out.m_pShapes[i] = R.m_Shapes[i];
+            for (const auto& S : B.m_Shapes)     // (the body graph's shapes: the fitted one, or the feet's boxes and sole spheres)
+            {
+                auto& F = Out.m_pShapes[iShape++]; F = {}; F.m_Kind = std::uint8_t(S.m_Kind); F.m_Local = details::ToFile(S.m_Local);
+                F.m_Radius = S.m_Radius; F.m_HalfSegment = S.m_HalfSegment; F.m_HalfExtents[0] = S.m_HalfExtents.m_X; F.m_HalfExtents[1] = S.m_HalfExtents.m_Y; F.m_HalfExtents[2] = S.m_HalfExtents.m_Z;
+                F.m_Flags = std::uint8_t((S.m_bMass ? 0 : xragdoll::shape::flag_no_mass_v) | (S.m_bCollide ? 0 : xragdoll::shape::flag_no_collide_v));
+            }
             Out.m_TotalMass += B.m_Mass;
         }
         Out.m_nJoints = std::uint32_t(G.m_Joints.size());

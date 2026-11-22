@@ -264,6 +264,7 @@ namespace xragdoll_editor
                 if (B.m_Shapes.empty()) continue;
                 auto& S = B.m_Shapes[0];
                 S = m_CompiledShapes[b];
+                if (!S.m_bCollide) continue;     // (a foot the compiler shaped (Feet, R132): its box is the shaping's result, the override was its input)
                 const auto& Name = m_Details.m_Bodies[b].m_Bone;
                 auto It = std::find_if(pDesc->m_Overrides.begin(), pDesc->m_Overrides.end(), [&](const auto& O) { return O.m_Bone == Name; });
                 if (It == pDesc->m_Overrides.end() || !It->m_bShapeSet) continue;

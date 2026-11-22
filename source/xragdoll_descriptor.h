@@ -64,6 +64,53 @@ namespace xragdoll_desc
     };
     XPROPERTY_REG(bone_override)
 
+    // A bone's world frame in the pose the feet are shaped in (her STANDING pose: feet level there, not in the rest pose), by bone NAME
+    struct standing_bone
+    {
+        std::string     m_Bone  = {};
+        xmath::fvec3    m_P     = xmath::fvec3(0, 0, 0);
+        xmath::fquat    m_Q     = xmath::fquat::fromIdentity();
+
+        XPROPERTY_DEF
+        ( "StandingBone", standing_bone
+        , obj_member<"Bone", &standing_bone::m_Bone >
+        , obj_member<"P",    &standing_bone::m_P >
+        , obj_member<"Q",    &standing_bone::m_Q >
+        )
+    };
+    XPROPERTY_REG(standing_bone)
+
+    // The feet (R132, xanimation::ShapeFeet - Endorphin's feet): a Detailed body's heel and toe boxes levelled on one sole plane in the standing
+    // pose, the toe a revolute hinge on its limits a little forward, collision-only sole spheres under mass-only boxes. Off: the fitted feet.
+    struct feet
+    {
+        bool                        m_bShape     = false;
+        float                       m_HeelHeight = 0.045f;      // m (0: keep)
+        float                       m_ToeHeight  = 0.03f;       // m (0: keep)
+        float                       m_ToeWidth   = 0.8f;        // the toe box's width scale (0: keep)
+        float                       m_ToeShift   = 0.04f;       // m the toe hinge moves forward
+        bool                        m_bToeHinge  = true;
+        float                       m_ToeUp      = 0.9f;        // rad: lifting the toe tip (heel rise, push-off)
+        float                       m_ToeDown    = 0.05f;       // rad: folding under (a firm stop)
+        float                       m_SoleRadius = 0.015f;      // m (0: no sole spheres)
+        std::vector<standing_bone>  m_Standing   = {};          // the foot bones' world frames standing (empty: the rest pose)
+
+        XPROPERTY_DEF
+        ( "Feet", feet
+        , obj_member<"Shape",      &feet::m_bShape,     member_help<"Shape the feet (a Detailed ragdoll): level foot boxes on one sole, a toe hinge, sole spheres - the feet the learned controller was trained on"> >
+        , obj_member<"HeelHeight", &feet::m_HeelHeight, member_help<"m: the foot (heel) box's height. 0: keep"> >
+        , obj_member<"ToeHeight",  &feet::m_ToeHeight,  member_help<"m: the toe box's height. 0: keep"> >
+        , obj_member<"ToeWidth",   &feet::m_ToeWidth,   member_help<"The toe box's width scale. 0: keep"> >
+        , obj_member<"ToeShift",   &feet::m_ToeShift,   member_help<"m: the toe hinge moves this far forward (a small toe at the front, the midfoot doing the work)"> >
+        , obj_member<"ToeHinge",   &feet::m_bToeHinge,  member_help<"The toe joint is a hinge on its limits (bony stops carry the load: no motor)"> >
+        , obj_member<"ToeUp",      &feet::m_ToeUp,      member_help<"rad: how far the toe tip lifts from standing"> >
+        , obj_member<"ToeDown",    &feet::m_ToeDown,    member_help<"rad: how far the toe folds under from standing (a firm stop)"> >
+        , obj_member<"SoleRadius", &feet::m_SoleRadius, member_help<"m: the sole spheres (they touch, the boxes weigh). 0: none"> >
+        , obj_member<"Standing",   &feet::m_Standing,   member_help<"The foot bones' world frames in her standing pose, where the feet are levelled. Empty: the rest pose"> >
+        )
+    };
+    XPROPERTY_REG(feet)
+
     struct descriptor : xresource_pipeline::descriptor::base
     {
         using parent = xresource_pipeline::descriptor::base;
@@ -89,6 +136,7 @@ namespace xragdoll_desc
         bool                            m_bSelfCollision    = true;     // limbs collide with the torso and each other (jointed pairs and pairs overlapping at rest never)
         bool                            m_bDetailed         = false;    // E66: a toe body per foot (hinged at the ball) and a clavicle body per side
         std::vector<bone_override>      m_Overrides         = {};
+        feet                            m_Feet              = {};
 
         XPROPERTY_VDEF
         ( "Ragdoll", descriptor
@@ -103,6 +151,7 @@ namespace xragdoll_desc
         , obj_member<"SelfCollision",   &descriptor::m_bSelfCollision,  member_help<"Bodies collide with each other, except jointed pairs and pairs that overlap at rest"> >
         , obj_member<"Detailed",        &descriptor::m_bDetailed,       member_help<"Detailed humanoid: each foot is a heel body and a toe body hinged at the ball (the feet roll over the ball), and each shoulder has a clavicle body between the chest and the upper arm"> >
         , obj_member<"Overrides",       &descriptor::m_Overrides >
+        , obj_member<"Feet",            &descriptor::m_Feet >
         )
     };
     XPROPERTY_VREG(descriptor)

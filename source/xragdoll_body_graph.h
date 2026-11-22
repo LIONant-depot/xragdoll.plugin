@@ -45,7 +45,8 @@ namespace xragdoll
             for (std::uint32_t s = F.m_iShape; s < F.m_iShape + F.m_nShapes && s < R.m_nShapes; ++s)
             {
                 const auto& S = R.m_pShapes[s];
-                B.m_Shapes.push_back({ shape_kind(S.m_Kind), FromFile(S.m_Local), S.m_Radius, S.m_HalfSegment, xmath::fvec3(S.m_HalfExtents[0], S.m_HalfExtents[1], S.m_HalfExtents[2]) });
+                B.m_Shapes.push_back({ shape_kind(S.m_Kind), FromFile(S.m_Local), S.m_Radius, S.m_HalfSegment, xmath::fvec3(S.m_HalfExtents[0], S.m_HalfExtents[1], S.m_HalfExtents[2])
+                                    , (S.m_Flags & shape::flag_no_mass_v) == 0, (S.m_Flags & shape::flag_no_collide_v) == 0 });
             }
         }
         auto BodyRest = [&](int b) { const auto& B = G.m_Bodies[std::size_t(b)]; return RestModel[std::size_t(B.m_Bone)] * B.m_BoneToBody; };

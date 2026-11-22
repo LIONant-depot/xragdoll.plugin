@@ -25,6 +25,9 @@ namespace xragdoll
         float           m_Radius        = 0;            // capsule, sphere
         float           m_HalfSegment   = 0;            // capsule
         float           m_HalfExtents[3]= { 0, 0, 0 };  // box
+        std::uint8_t    m_Flags         = 0;            // flag_no_mass_v: COLLISION ONLY (weighs nothing); flag_no_collide_v: MASS ONLY (touches nothing)
+
+        static constexpr std::uint8_t flag_no_mass_v = 1, flag_no_collide_v = 2;
     };
 
     struct body
@@ -66,7 +69,7 @@ namespace xragdoll
 
     struct ragdoll
     {
-        inline static constexpr auto xserializer_version_v = 3;        // 2: a spherical joint's swing is our ellipse (was a cone); 3: joints' relaxed rotation + tone (C64)
+        inline static constexpr auto xserializer_version_v = 4;        // 2: a spherical joint's swing is our ellipse (was a cone); 3: joints' relaxed rotation + tone (C64); 4: shape flags (mass only / collision only: the sole, R132)
 
         inline          ragdoll     (void) noexcept = default;
         inline          ragdoll     (xserializer::stream&) noexcept {}
@@ -100,7 +103,7 @@ namespace xserializer::io_functions
     template<> inline xerr SerializeIO<xragdoll::shape>(xserializer::stream& S, const xragdoll::shape& V) noexcept
     {
         xerr Err;
-        false || (Err = S.Serialize(V.m_Kind)) || (Err = SerializeIO(S, V.m_Local)) || (Err = S.Serialize(V.m_Radius)) || (Err = S.Serialize(V.m_HalfSegment)) || (Err = S.Serialize(V.m_HalfExtents));
+        false || (Err = S.Serialize(V.m_Kind)) || (Err = SerializeIO(S, V.m_Local)) || (Err = S.Serialize(V.m_Radius)) || (Err = S.Serialize(V.m_HalfSegment)) || (Err = S.Serialize(V.m_HalfExtents)) || (Err = S.Serialize(V.m_Flags));
         return Err;
     }
     template<> inline xerr SerializeIO<xragdoll::body>(xserializer::stream& S, const xragdoll::body& V) noexcept
