@@ -30,6 +30,7 @@
 #include "source/Tools/Editor/xeditor_play_transport.h"                      // the Level editor's Play/Stop/Step/Pause and speed (shared)
 #include "source/Tools/Editor/xeditor_scale_reference.h"                     // the Skeleton editor's human scale reference
 #include "dependencies/xeditor_tools/src/xeditor_tools_picking.h"       // ray against sphere / box: the hand picks the colliders
+#include "source/Tools/Editor/xeditor_pick_cycle.h"                         // click again to pick what is behind (shared with the Skeleton editor)
 #include "source/Tools/Editor/xeditor_transform_gizmo.h"                     // the previews' Move / Rotate gizmo, its tools and keys (Manipulate: on a shape)
 #include "plugins/xgeom_skin.plugin/source/Editor/xgeom_skin_editor_under.h"    // the skin drawn under the bones (shared with the Animation Package editor)
 #include <algorithm>
@@ -89,10 +90,36 @@ namespace xragdoll_editor
             }
         };
 
+        // PickAt -X f -Y f [-Click 1]: what the view's pick finds at a point of the view (fractions 0..1 of its width and height): every body
+        // under it, nearest first, and what a click there picks (click again without moving: the next one behind - xeditor::pick_cycle);
+        // -Click 1 clicks there (selects it), as the mouse does
+        struct pick_cmd : xundo::query_command_base
+        {
+            session& m_S;
+            pick_cmd(xundo::system& System, session& S) noexcept : query_command_base(System, "PickAt", nullptr), m_S(S) { RegisterArguments(); }
+            const char* getCommandHelp() const noexcept override { return "The bodies under a point of the view, nearest first, and what a click there picks (click again without moving: the one behind). Usage: PickAt -X fraction -Y fraction [-Click 1]"; }
+            void RegisterArguments() noexcept override { m_hX = m_Parser.addOption("X", "0..1 of the view's width", true, 1); m_hY = m_Parser.addOption("Y", "0..1 of the view's height", true, 1); m_hClick = m_Parser.addOption("Click", "1: click there", false, 1); }
+            std::string Query() noexcept override
+            {
+                std::string X, Y, C; xeditor::cmd_util::GetArg(m_Parser, m_hX, X); xeditor::cmd_util::GetArg(m_Parser, m_hY, Y); xeditor::cmd_util::GetArg(m_Parser, m_hClick, C);
+                if (m_S.m_LastBones.empty()) return "PickAt: the view has not drawn the ragdoll yet";
+                const auto Mn = m_S.m_Viewport.RectMin(), Sz = m_S.m_Viewport.RectSize();
+                const ImVec2 P(Mn.x + std::stof(X) * Sz.x, Mn.y + std::stof(Y) * Sz.y);
+                auto& Sv = m_S.m_Viewport.m_Scene.m_View;
+                std::vector<int> Hits; float T = 0; (void)m_S.PickBody(m_S.m_LastBones, Sv.getPosition(), Sv.RayFromScreen(P.x, P.y), T, &Hits);
+                auto Name = [&](int b) { const int Bn = b >= 0 ? m_S.m_Graph.m_Graph.m_Bodies[std::size_t(b)].m_Bone : -1; return Bn >= 0 && Bn < int(m_S.m_Details.m_BoneNames.size()) ? m_S.m_Details.m_BoneNames[std::size_t(Bn)] : std::string("(none)"); };
+                std::string Out = "PickAt: hits"; for (const int b : Hits) Out += " " + Name(b);
+                if (C == "1") { const int b = m_S.m_PickCycle.Click(Hits, P); if (b >= 0) { m_S.m_SelBody = b; m_S.m_SelBone = m_S.m_Graph.m_Graph.m_Bodies[std::size_t(b)].m_Bone; } return Out + "; clicked: " + Name(b); }
+                return Out + "; a click picks " + Name(m_S.m_PickCycle.Next(Hits, P));
+            }
+            xcmdline::parser::handle m_hX, m_hY, m_hClick;
+        };
+
         xskeleton_editor::skeleton_viewport             m_Viewport;
         xeditor::camera_toolbar                         m_CameraToolbar;
         xeditor::camera_cmds                            m_CameraCmds;
         drop_cmd                                        m_DropCmd;
+        pick_cmd                                        m_PickCmd;
         info_cmd                                        m_InfoCmd;
         bool                                            m_bReady = false;
 
@@ -146,6 +173,7 @@ namespace xragdoll_editor
         std::vector<xanimation::body_shape>             m_CompiledShapes;               // each body's first shape as compiled (an undone hand edit goes back to it)
         double                                          m_LastTime = 0;
         int                                             m_HoverBody = -1, m_SelBody = -1;
+        xeditor::pick_cycle                             m_PickCycle;            // click again without moving: the body behind (item 4, the Skeleton editor's pick_cycle)
         int                                             m_SelBone = -1, m_HoverBone = -1;     // the bone picked in the tree or the view: its body is the selected body
         xskeleton_editor::bone_tree                     m_BoneTree;
         std::vector<xskeleton_editor::bone_tree::row>   m_BoneRows;
@@ -156,7 +184,7 @@ namespace xragdoll_editor
         session(xresource::full_guid Guid, xresource_editor::library::guid LibraryGuid, xgpu::device* pDevice) noexcept
             : descriptor_editor("Ragdoll", Guid, LibraryGuid, pDevice)
             , m_CameraCmds(m_Undo, m_Viewport.m_Scene.Camera())
-            , m_DropCmd(m_Undo, *this), m_InfoCmd(m_Undo, *this)
+            , m_DropCmd(m_Undo, *this), m_PickCmd(m_Undo, *this), m_InfoCmd(m_Undo, *this)
         {
             m_RagdollRef.m_Instance = Guid.m_Instance;
             xresource_editor::WireResourcePickerCallbacks(m_DescriptorInspector.m_Inspector);
@@ -545,7 +573,11 @@ namespace xragdoll_editor
             {
                 int iBone = -1; float T = 0;
                 auto& Sv = m_Viewport.m_Scene.m_View;
-                { const int iB = PickBody(Bones, Sv.getPosition(), Sv.RayFromScreen(ImGui::GetMousePos().x, ImGui::GetMousePos().y), T); if (iB >= 0) iBone = m_Graph.m_Graph.m_Bodies[std::size_t(iB)].m_Bone; }     // the colliders: easier to hit than the wedges
+                {   // the colliders: easier to hit than the wedges. Click again without moving: the body behind (xeditor::pick_cycle, as the Skeleton editor)
+                    std::vector<int> Hits; (void)PickBody(Bones, Sv.getPosition(), Sv.RayFromScreen(ImGui::GetMousePos().x, ImGui::GetMousePos().y), T, &Hits);
+                    const int iB = ImGui::IsMouseClicked(ImGuiMouseButton_Left) ? m_PickCycle.Click(Hits, ImGui::GetMousePos()) : m_PickCycle.Next(Hits, ImGui::GetMousePos());
+                    if (iB >= 0) iBone = m_Graph.m_Graph.m_Bodies[std::size_t(iB)].m_Bone;
+                }
                 if ((iBone >= 0 || m_Viewport.PickBone(Items[0], ImGui::GetMousePos(), iBone, T)) && iBone >= 0 && iBone < int(m_Graph.m_Graph.m_BoneBody.size()))
                 {
                     m_HoverBody = m_Graph.m_Graph.m_BoneBody[std::size_t(iBone)]; m_HoverBone = iBone;
@@ -594,8 +626,10 @@ namespace xragdoll_editor
 
         // The body whose collider the ray hits first (T: the distance along Dir); -1: none. Each shape in its own frame: a sphere, a box
         // (xeditor_tools picking), a capsule as spheres along its segment (ponytail: 9 spheres, a true ray-capsule if the gaps ever show)
-        int PickBody(const std::vector<xanimation::rigid>& Bones, const xmath::fvec3& Eye, const xmath::fvec3& Dir, float& T) const noexcept
+        // pAll: every body the ray hits, nearest first (each once, at its nearest shape) - for click again to pick what is behind (xeditor_pick_cycle.h)
+        int PickBody(const std::vector<xanimation::rigid>& Bones, const xmath::fvec3& Eye, const xmath::fvec3& Dir, float& T, std::vector<int>* pAll = nullptr) const noexcept
         {
+            std::vector<std::pair<float, int>> All;
             namespace pk = xeditor_tools::picking;
             int iBest = -1; T = 1e30f;
             for (int b = 0; b < int(m_Graph.m_Graph.m_Bodies.size()); ++b)
@@ -615,8 +649,10 @@ namespace xragdoll_editor
                         if (pk::RaySphereIntersect(O, D, xmath::fvec3(0, S.m_HalfSegment * (float(k) / 4.0f - 1.0f), 0), S.m_Radius, tk) && (!bHit || tk < t)) { t = tk; bHit = true; }
                     }
                     if (bHit && t > 0 && t < T) { T = t; iBest = b; }
+                    if (bHit && t > 0 && pAll) { auto It = std::ranges::find(All, b, &std::pair<float, int>::second); if (It == All.end()) All.push_back({ t, b }); else It->first = std::min(It->first, t); }
                 }
             }
+            if (pAll) { std::ranges::sort(All); pAll->clear(); for (const auto& [t, b] : All) pAll->push_back(b); }
             return iBest;
         }
 
