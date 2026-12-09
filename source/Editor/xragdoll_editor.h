@@ -25,6 +25,7 @@
 #include "plugins/xragdoll.plugin/source/xragdoll_xgpu_rsc_loader.cpp"        // the resource loader: compiled once, in the host's translation unit
 #include "dependencies/xAnimation/source/adapters/xanimation_resources.h"
 #include "dependencies/xLIONCore/src/physics/xlioncore_ragdoll_api.h"
+#include "plugins/xlevel.plugin/source/Editor/xlevel_plugin_dlls.h"          // CreateEcsEditor: Drop runs in the core, through its xECSEditor (the editor imports no engine DLL: ecs_link_gate.md)
 #include "dependencies/xLIONCore/src/game/xlioncore_game.h"                 // game_time::kScaleSteps: the speeds the Level editor offers
 #include "dependencies/xAnimation/source/retarget/xanimation_mirror.h"       // FindMirrorBone: the L/R pair by name (the Retarget editor's smart mirror)
 #include "source/Tools/Editor/xeditor_play_transport.h"                      // the Level editor's Play/Stop/Step/Pause and speed (shared)
@@ -154,6 +155,7 @@ namespace xragdoll_editor
         };
         static constexpr float                          kGravity = 9.81f, kMaxLive = 120.0f;
         sim                                             m_Sim;
+        xlevel::ecs_editor_ptr                          m_pEcs;             // the core's editor interface: the world is made, stepped and read through it (made by the first BeginSim)
         bool                                            m_bDragged = false;
         float                                           m_PullHertz = 12.0f;         // the hand's stiffness (the Pull slider)
         std::vector<xanimation::rigid>                  m_LastBones;        // the bones shown this frame (the hand picks the colliders posed by them)
@@ -326,6 +328,8 @@ namespace xragdoll_editor
             Resolve();
             m_Drop = {}; m_PlayT = 0; m_bDragged = false; m_GrabBody = -1;
             if (!m_pRagdoll || !m_Graph.m_Graph.m_bOk) { m_Drop.m_Note = m_Error; return false; }
+            if (!m_pEcs) m_pEcs = xlevel::CreateEcsEditor();
+            if (!m_pEcs) { m_Drop.m_Note = "the core has no editor interface (LIONCore.dll of another version?)"; return false; }
             const float Dt = m_Drop.m_Dt;
             m_Drop.m_Height = m_DropHeight;
             const auto n = std::size_t(m_pRagdoll->m_nBones);
@@ -334,13 +338,13 @@ namespace xragdoll_editor
             m_Sim.m_Start.assign(n, {}); std::vector<float> Sc(n);
             xanimation::RigidBoneWorlds(m_Skel.view(), m_Skel.m_Rest, E, 1.0f, m_Sim.m_Start, Sc);
 
-            m_Sim.m_pWorld = xlioncore::physics::CreateRagdollWorld(0.0f, kGravity);
+            m_Sim.m_pWorld = m_pEcs->CreateRagdollWorld(0.0f, kGravity);
             xlioncore::physics::ragdoll_params Params;
             Params.m_Size = 2 * (m_pRagdoll->m_Capsule.m_HalfSegment + m_pRagdoll->m_Capsule.m_Radius);
             if (Params.m_Size <= 0.01f) Params.m_Size = m_Height;
-            m_Sim.m_pR = xlioncore::physics::ActivateRagdoll(*m_Sim.m_pWorld, m_Graph.m_Graph, m_Rest, m_Sim.m_Start, m_Sim.m_Start, Dt, m_Graph.m_Filter, Params, &m_Drop.m_Note);
+            m_Sim.m_pR = m_pEcs->ActivateRagdoll(*m_Sim.m_pWorld, m_Graph.m_Graph, m_Rest, m_Sim.m_Start, m_Sim.m_Start, Dt, m_Graph.m_Filter, Params, &m_Drop.m_Note);
             if (!m_Sim.m_pR) { EndSim(); m_Drop.m_Note = "the ragdoll could not be activated"; return false; }
-            xlioncore::physics::RagdollStats(*m_Sim.m_pR, m_Sim.m_S0);
+            m_pEcs->RagdollStats(*m_Sim.m_pR, m_Sim.m_S0);
             m_Drop.m_Mass = m_Sim.m_S0.m_Mass;
             m_Sim.m_Sleep = 0.05f * std::sqrt(Params.m_Size / 1.7f);
             m_Sim.m_Accum = 0;
@@ -353,13 +357,13 @@ namespace xragdoll_editor
         {
             if (!m_Sim.m_pR) return;
             const float Dt = m_Drop.m_Dt;
-            if (m_GrabBody >= 0) { xlioncore::physics::PullRagdollBody(*m_Sim.m_pR, m_GrabBody, m_GrabLocal, m_GrabTarget, m_PullHertz); m_bDragged = true; }
-            else xlioncore::physics::ReleaseRagdollPull(*m_Sim.m_pR);
-            xlioncore::physics::StepRagdollWorld(*m_Sim.m_pWorld, Dt);
+            if (m_GrabBody >= 0) { m_pEcs->PullRagdollBody(*m_Sim.m_pR, m_GrabBody, m_GrabLocal, m_GrabTarget, m_PullHertz); m_bDragged = true; }
+            else m_pEcs->ReleaseRagdollPull(*m_Sim.m_pR);
+            m_pEcs->StepRagdollWorld(*m_Sim.m_pWorld, Dt);
             std::vector<xanimation::rigid> Out(m_Sim.m_Start.size());
-            xlioncore::physics::PoseRagdoll(*m_Sim.m_pR, m_Skel.view(), 1.0f, m_Sim.m_Start, Out);
+            m_pEcs->PoseRagdoll(*m_Sim.m_pR, m_Skel.view(), 1.0f, m_Sim.m_Start, Out);
             m_Drop.m_Frames.push_back(std::move(Out));
-            xlioncore::physics::ragdoll_stats St; xlioncore::physics::RagdollStats(*m_Sim.m_pR, St);
+            xlioncore::physics::ragdoll_stats St; m_pEcs->RagdollStats(*m_Sim.m_pR, St);
             m_Drop.m_MaxAnchor.push_back(St.m_MaxAnchor);
             // no energy made: KE <= at the switch + the drop's m g h, + 10 % + 1 J (the headless test's and Play's bound); a pull adds energy: not counted then
             const auto& S0 = m_Sim.m_S0;
@@ -371,7 +375,7 @@ namespace xragdoll_editor
 
         void EndSim() noexcept
         {
-            if (m_Sim.m_pWorld) xlioncore::physics::DestroyRagdollWorld(m_Sim.m_pWorld);
+            if (m_Sim.m_pWorld) m_pEcs->DestroyRagdollWorld(m_Sim.m_pWorld);
             m_Sim.m_pWorld = nullptr; m_Sim.m_pR = nullptr; m_GrabBody = -1;
             if (m_Drop.m_MaxAnchor.empty()) return;
             auto A = m_Drop.m_MaxAnchor; std::sort(A.begin(), A.end());
@@ -606,11 +610,11 @@ namespace xragdoll_editor
                 if (!m_Viewport.Over() || m_bHandleHot || !ImGui::IsMouseClicked(ImGuiMouseButton_Left)) return;
                 float T = 0;
                 const int iBody = PickBody(m_LastBones, Eye, Dir, T);
-                if (iBody < 0 || !xlioncore::physics::RagdollBodyFrame(*m_Sim.m_pR, iBody, F)) return;
+                if (iBody < 0 || !m_pEcs->RagdollBodyFrame(*m_Sim.m_pR, iBody, F)) return;
                 const xmath::fvec3 Hit = Eye + Dir * T;
                 m_GrabBody = iBody; m_GrabLocal = F.Inverse().Apply(Hit); m_GrabNormal = Dir; m_GrabTarget = Hit;
             }
-            if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) || !xlioncore::physics::RagdollBodyFrame(*m_Sim.m_pR, m_GrabBody, F)) { m_GrabBody = -1; return; }
+            if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) || !m_pEcs->RagdollBodyFrame(*m_Sim.m_pR, m_GrabBody, F)) { m_GrabBody = -1; return; }
             const float d = Dir.Dot(m_GrabNormal);
             if (std::abs(d) > 1e-4f) m_GrabTarget = Eye + Dir * ((m_GrabTarget - Eye).Dot(m_GrabNormal) / d);
             m_bHandleHot = m_bHandleDrag = true;
